@@ -42,7 +42,7 @@ def generate(n=50000, fraud_rate=0.02):
 
 if __name__ == "__main__":
     import os
-       os.makedirs("data/raw", exist_ok=True)
+    os.makedirs("data/raw", exist_ok=True)
     df = generate()
     df.to_csv("data/raw/transactions.csv", index=False)
     print(f"rows={len(df)}  fraud_rate={df['is_fraud'].mean():.4f}")
