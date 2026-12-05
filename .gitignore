@@ -1,0 +1,8 @@
+__pycache__/
+*.pyc
+.ipynb_checkpoints/
+artifacts/*.pkl
+artifacts/*.onnx
+artifacts/*.json
+data/raw/*.csv
+.env
