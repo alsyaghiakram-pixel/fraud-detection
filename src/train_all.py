@@ -1,4 +1,8 @@
+
 import pandas as pd, numpy as np, pickle, os, json
+import mlflow
+import mlflow.sklearn
+import mlflow.xgboost
 from sklearn.preprocessing import StandardScaler
 from sklearn.linear_model import LogisticRegression
 from sklearn.ensemble import RandomForestClassifier
@@ -32,62 +36,40 @@ def recall_at_precision(y_true, y_scores, min_precision=0.9):
     valid = p >= min_precision
     return float(r[valid].max()) if valid.any() else 0.0
 
-def evaluate(name, model, Xv, yv, Xt, yt):
-    sv = model.predict_proba(Xv)[:,1]
-    st = model.predict_proba(Xt)[:,1]
-    ap_v = average_precision_score(yv, sv)
-    ap_t = average_precision_score(yt, st)
-    r90 = recall_at_precision(yt, st, 0.9)
-    print(f"{name:15s} val={ap_v:.4f}  test={ap_t:.4f}  R@P90={r90:.4f}")
-    return {"model": name, "val": ap_v, "test": ap_t, "r90": r90}
+mlflow.set_experiment("Fraud_Detection_Experiment")
 
-os.makedirs("artifacts", exist_ok=True)
-results = []
+def train_and_log(model, name, Xtr, ytr, Xv, yv, Xt, yt):
+    with mlflow.start_run(run_name=name):
+        model.fit(Xtr, ytr)
+        sv = model.predict_proba(Xv)[:,1]
+        st = model.predict_proba(Xt)[:,1]
+        ap_v = average_precision_score(yv, sv)
+        ap_t = average_precision_score(yt, st)
+        r90 = recall_at_precision(yt, st, 0.9)
+        mlflow.log_metrics({"val_pr_auc": ap_v, "test_pr_auc": ap_t, "recall_p90": r90})
+        if name == "XGBoost":
+            mlflow.xgboost.log_model(model, name)
+        else:
+            mlflow.sklearn.log_model(model, name, skops_trusted_types=["sklearn.tree._tree.Tree"])
+        print(f"{name:15s} val={ap_v:.4f}  test={ap_t:.4f}  R@P90={r90:.4f}")
 
-# 1) LR
 scaler = StandardScaler()
 Xtr_s = scaler.fit_transform(Xtr)
 Xv_s  = scaler.transform(Xv)
 Xt_s  = scaler.transform(Xt)
 lr = LogisticRegression(max_iter=2000, class_weight="balanced", C=0.1)
-lr.fit(Xtr_s, ytr)
-results.append(evaluate("LogisticReg", lr, Xv_s, yv, Xt_s, yt))
+train_and_log(lr, "LogisticReg", Xtr_s, ytr, Xv_s, yv, Xt_s, yt)
 pickle.dump(lr, open("artifacts/model_lr.pkl","wb"))
 pickle.dump(scaler, open("artifacts/scaler.pkl","wb"))
 
-# 2) RF
-rf = RandomForestClassifier(n_estimators=300, max_depth=12,
-                            min_samples_leaf=20,
-                            class_weight="balanced_subsample",
-                            n_jobs=-1, random_state=42)
-rf.fit(Xtr, ytr)
-results.append(evaluate("RandomForest", rf, Xv, yv, Xt, yt))
+rf = RandomForestClassifier(n_estimators=300, max_depth=12, min_samples_leaf=20, class_weight="balanced_subsample", n_jobs=-1, random_state=42)
+train_and_log(rf, "RandomForest", Xtr, ytr, Xv, yv, Xt, yt)
 pickle.dump(rf, open("artifacts/model_rf.pkl","wb"))
 
-# 3) XGBoost (بدون early stopping + تنظيم)
 spw = (ytr == 0).sum() / (ytr == 1).sum()
-xgb = XGBClassifier(n_estimators=300, max_depth=4, learning_rate=0.05,
-                    min_child_weight=5, subsample=0.8, colsample_bytree=0.8,
-                    scale_pos_weight=spw, eval_metric="aucpr",
-                    random_state=42, n_jobs=-1)
-xgb.fit(Xtr, ytr, verbose=False)
-results.append(evaluate("XGBoost", xgb, Xv, yv, Xt, yt))
+xgb = XGBClassifier(n_estimators=300, max_depth=4, learning_rate=0.05, min_child_weight=5, subsample=0.8, colsample_bytree=0.8, scale_pos_weight=spw, eval_metric="aucpr", random_state=42, n_jobs=-1)
+train_and_log(xgb, "XGBoost", Xtr, ytr, Xv, yv, Xt, yt)
 pickle.dump(xgb, open("artifacts/model_xgb.pkl","wb"))
 
 json.dump(fcols, open("artifacts/features.json","w"))
-json.dump(results, open("artifacts/metrics.json","w"), indent=2)
-
-# تقييم موحّد val+test
-Xvt = np.vstack([Xv, Xt]); yvt = np.concatenate([yv, yt])
-print("\n=== تقييم موحّد (val+test) ===")
-for name, m, needs_s in [("LogisticReg", lr, True), ("RandomForest", rf, False), ("XGBoost", xgb, False)]:
-    X_eval = scaler.transform(Xvt) if needs_s else Xvt
-    s = m.predict_proba(X_eval)[:,1]
-    ap = average_precision_score(yvt, s)
-    print(f"{name:15s} PR-AUC={ap:.4f}")
-
-print("\n=== Top XGBoost ===")
-imp = sorted(zip(fcols, xgb.feature_importances_), key=lambda x: x[1], reverse=True)
-for k, v in imp[:8]:
-    print(f"  {k:22s} {v:.4f}")
-print("\n✅ done")
+print("✅ Saved artifacts and MLflow runs")
